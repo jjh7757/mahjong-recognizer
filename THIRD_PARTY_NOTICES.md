@@ -64,6 +64,32 @@ SOFTWARE.
 
 Photographed and cut by the author of this project (own tile set). No third-party content.
 
+## Mortal runtime (libriichi) — `third_party/mortal/`
+
+Used by the game-record review route `POST /v2/review/mortal` (`app/mortal_review.py`): libriichi turns a game record
+(mjai events) into the model's observation and legal-action mask. Built from source in the Docker image (Rust, pyo3) and
+loaded as the Python extension module `libriichi`; only the `.so` is copied into the runtime image.
+
+- Upstream: Equim-chan/Mortal — https://github.com/Equim-chan/Mortal, commit `0cff2b52982be5b1163aa9a62fb01f03ce91e0d2`
+- Taken from the Mortal-S42 release (Hugging Face `haor/Mortal-S42`, `runtime/`), which ships the upstream `libriichi`
+  source, the workspace `Cargo.toml` / `Cargo.lock` and `mortal/model.py` unmodified. The workspace lists `exe-wrapper`,
+  which the release did not include; its two files (`exe-wrapper/Cargo.toml`, `exe-wrapper/src/main.rs`) were taken
+  unmodified from the same upstream commit so that `cargo build --locked` works. `exe-wrapper` is not built or used here.
+- License: **AGPL-3.0-or-later** (`third_party/mortal/LICENSE`, release notice `third_party/mortal/NOTICE`).
+  This server is AGPL-3.0 and its source (including this directory) is public, as §13 requires.
+
+## Mortal-S42 model — `app/assets/mortal-s42.onnx`
+
+- Weights: Mortal-S42 inference checkpoint `S42.8k` (Hugging Face `haor/Mortal-S42`, `weights/s42-inference.pth`,
+  sha256 `e5f6955b6f19007fd65315e53291b36994493046bc118b991b959e9dc596d660`), license **Apache-2.0**
+  (https://www.apache.org/licenses/LICENSE-2.0; release `NOTICE`, `model-identity.json` `weight_license: apache-2.0`).
+- Converted by this project to ONNX (opset 18, batch axis dynamic) with `torch.onnx.export` from the upstream model
+  definition `third_party/mortal/mortal/model.py` (`Brain(version=4, conv_channels=192, num_blocks=40)` + `DQN(version=4)`,
+  input `obs` (batch, 1012, 34) float32 and `mask` (batch, 46) bool, output `q` (batch, 46)); weights unchanged
+  (largest Q difference to PyTorch 6.7e-6 on 371 decisions). File: 43,673,425 bytes,
+  sha256 `30381bf21389e2d25d3edf48fed11bf772336ef3daeee67d1bdae7fb9dd30cb4` (checked when the route loads it).
+- Run with onnxruntime; PyTorch is not used by this server.
+
 ## Python dependencies in the Docker image
 
 Direct dependencies pinned in `requirements.txt` (versions as of 2026-10-30). Each is used unmodified; their own
@@ -82,6 +108,8 @@ pydantic, httpx, anyio, websockets, …) carry their own permissive licenses (MI
 | opencv-python-headless | 5.0.0.93 | Apache-2.0 (OpenCV), wheel bundles third-party libraries under their own licenses |
 
 Base image: `python:3.12-slim` (Debian; Python PSF-2.0, Debian packages under their respective licenses).
+The Rust toolchain (`rust:1.100.0-slim-trixie`, MIT / Apache-2.0) and the crates in `third_party/mortal/Cargo.lock`
+(mostly MIT / Apache-2.0) are used only in the build stage; the runtime image contains the compiled `libriichi` module.
 
 ## Source offer (AGPL-3.0 §13)
 

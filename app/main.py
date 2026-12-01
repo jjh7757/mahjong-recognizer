@@ -15,6 +15,7 @@ POST /v1/table      테이블 중앙 크롭(강 4개 + 왕패)
      "last_discards":{"bottom":"7s","top":null,...}, "last_discards_conf":{...}, ...}
 GET  /              헬스체크(+ 저장소 주소 `source`, AGPL §13).
 POST /v2/review/explain  패보 리뷰 사실표(JSON, 사진 아님) → 검증한 LLM 해설(app/review.py).
+POST /v2/review/mortal   패보 한 국(tenhou.net/6 JSON) + hero → Mortal-S42 의 결정별 Q 값 · 최선의 수 · 등급(app/mortal_review.py).
 
 좌표는 0~1000 정규화, side 는 이미지 기준(bottom/right/top/left). 설계: mahjong_calc/docs/table_reading_design.md
 
@@ -40,7 +41,7 @@ from contextvars import ContextVar
 from fastapi import FastAPI, File, Header, HTTPException, Query, Request, UploadFile
 from fastapi.responses import JSONResponse
 
-from . import review
+from . import mortal_review, review
 from .observe import LAST_MULTI_MAX
 from .local_read import rss_mb
 from .recognizer import GeminiCall, GeminiRecognizer, prepare_image, rate_limited, retryable
@@ -752,6 +753,62 @@ async def review_explain(request: Request, x_api_key: str | None = Header(defaul
              len(out["turns"]), out["attempts"], sum(t["source"] == "fallback" for t in out["turns"]),
              out["summary"]["source"], out["elapsed_ms"], out["input_tokens"], out["output_tokens"], model,
              out["prompt_version"])
+    return out
+
+
+# ---------------------------------------------------------------- 패보 리뷰 등급(Mortal-S42, app/mortal_review.py)
+# 설계: mahjong_calc/docs/mortal_review_design_1201.md 10절. Gemini 없이 돈다(키 인증 · 요청 제한만 같음).
+# 한 판 = 결정 20개 안팎 × ONNX 추론. 2GB 서버를 지키려고 한 번에 한 판(스레드 하나), 기다리는 것까지 MORTAL_QUEUE 개.
+MORTAL_RATE_PER_MIN = int(os.environ.get("MORTAL_RATE_PER_MIN", 10))
+MORTAL_RATE_BURST = int(os.environ.get("MORTAL_RATE_BURST", 4))
+MORTAL_RATE_PER_HOUR = int(os.environ.get("MORTAL_RATE_PER_HOUR", 200))
+MORTAL_RATE_PER_DAY = int(os.environ.get("MORTAL_RATE_PER_DAY", 1000))
+MORTAL_QUEUE = int(os.environ.get("MORTAL_QUEUE", 2))
+MORTAL_BUSY_RETRY_S = 2
+_mortal_limiter = RateLimiter(MORTAL_RATE_PER_MIN, MORTAL_RATE_BURST, MORTAL_RATE_PER_HOUR, MORTAL_RATE_PER_DAY)
+_mortal_pool = ThreadPoolExecutor(max_workers=1, thread_name_prefix="mortal")
+_mortal_pending = 0
+_mortal_guard = threading.Lock()
+
+
+@app.post("/v2/review/mortal")
+async def review_mortal(request: Request, x_api_key: str | None = Header(default=None)) -> dict:
+    """패보 한 국(tenhou.net/6) + hero 자리 → Mortal-S42 가 hero 결정마다 매긴 Q 값 · 최선의 수 · 등급.
+    입력 {"tenhou6": {"log": [한 국]}, "hero": 0~3}. 출력 status ok | dora_unknown | unsupported(+ reason) · decisions · counts.
+    오류: 401 키 · 413 본문 과다 · 422 모양 틀림 · 429 요청 제한 또는 앞 요청이 밀림(Retry-After) · 503 Mortal 런타임 없음."""
+    global _mortal_pending
+    _check_key(x_api_key)
+    body = await _read_review_body(request, cap=mortal_review.MAX_REQUEST_BYTES)
+    try:
+        req = json.loads(body)
+        mortal_review.validate_request(req)
+    except ValueError as e:  # JSON 깨짐 · UTF-8 아님 · 모양 틀림
+        raise HTTPException(status_code=422, detail=f"bad mortal review request: {e}") from None
+    wait_s = _mortal_limiter.take()
+    if wait_s:
+        retry = max(1, math.ceil(wait_s))
+        raise HTTPException(status_code=429, detail=f"too many mortal review requests (retry after {retry}s)",
+                            headers={"Retry-After": str(retry)})
+    with _mortal_guard:
+        if _mortal_pending >= MORTAL_QUEUE:
+            raise HTTPException(status_code=429, detail="mortal review busy",
+                                headers={"Retry-After": str(MORTAL_BUSY_RETRY_S)})
+        _mortal_pending += 1
+    try:
+        out = await asyncio.get_running_loop().run_in_executor(_mortal_pool, mortal_review.review, req)
+    except ImportError as e:
+        log.error("mortal: runtime not available: %s", e)
+        raise HTTPException(status_code=503, detail="mortal runtime not available") from None
+    except Exception as e:  # noqa: BLE001
+        log.exception("mortal review failed")
+        raise HTTPException(status_code=500, detail=f"mortal review failed: {type(e).__name__}") from e
+    finally:
+        with _mortal_guard:
+            _mortal_pending -= 1
+    # 패보 본문은 찍지 않는다(상태 · 결정 수 · 등급 수 · 시간만).
+    log.info("review/mortal status=%s decisions=%d counts=%s in %d ms timing=%s rss_mb=%s reason=%s", out["status"],
+             len(out["decisions"]), {k: v for k, v in out["counts"].items() if v}, out["elapsed_ms"],
+             out.get("timing"), rss_mb(), out["reason"])
     return out
 
 

@@ -35,7 +35,29 @@ jobs:
           python-version: "3.12"   # Dockerfile 과 같은 버전
           cache: pip
       - run: pip install -r requirements-dev.txt
+      # Mortal 리뷰(/v2/review/mortal)의 libriichi(Rust 확장)를 여기서 빌드한다. MORTAL_REQUIRED=1 이면 libriichi 가 없을 때
+      # tests/test_mortal_review.py 가 건너뛰지 않고 수집 단계에서 실패한다(조용히 건너뛰기 금지, 설계서 10절 4).
+      # 툴체인 판은 Dockerfile 의 rust 이미지(1.100.0)와 같게. target 은 Cargo.lock · 소스 · 툴체인 · 파이썬 판으로 캐시.
+      - name: Rust 1.100.0
+        run: rustup toolchain install 1.100.0 --profile minimal --no-self-update
+      - uses: actions/cache@v4
+        with:
+          path: |
+            ~/.cargo/registry
+            ~/.cargo/git
+            third_party/mortal/target
+          key: libriichi-${{ runner.os }}-rust1.100.0-py3.12-${{ hashFiles('third_party/mortal/Cargo.lock', 'third_party/mortal/**/*.rs', 'third_party/mortal/**/Cargo.toml') }}
+      - name: libriichi 빌드(이 job 의 python 3.12 용)
+        run: |
+          set -euo pipefail
+          cd third_party/mortal
+          PYO3_PYTHON="$(which python)" cargo +1.100.0 build --release --locked -p libriichi --lib
+          dest="$(python -c 'import sysconfig; print(sysconfig.get_paths()["platlib"] + "/libriichi" + sysconfig.get_config_var("EXT_SUFFIX"))')"
+          cp target/release/libriichi.so "$dest"
+          python -c 'import libriichi.mjai; print("libriichi ok")'
       - run: python -m pytest -q
+        env:
+          MORTAL_REQUIRED: "1"
 
   deploy:
     needs: test
@@ -61,6 +83,8 @@ jobs:
           set -euo pipefail
           IMAGE="$REGISTRY/$APP_NAME"
           docker build --platform linux/arm64 --build-arg GIT_SHA="$SHA" -t "$IMAGE:$SHA" -t "$IMAGE:latest" .
+          # push 전에 arm64 이미지 안에서 Mortal(libriichi .so · ONNX · 등급)이 한 판 도는지 본다
+          docker run --rm --entrypoint python "$IMAGE:$SHA" -m app.mortal_review --self-check
           docker push "$IMAGE:$SHA"
           docker push "$IMAGE:latest"
 

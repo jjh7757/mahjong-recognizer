@@ -1,0 +1,78 @@
+# Mortal 리뷰(/v2/review/mortal) ARM 측정 — 손으로만 돌린다(workflow_dispatch). 배포 · ECR · AWS 없음.
+# 설계: mahjong_calc docs/mortal_review_design_1201.md 10절 6. 운영 t4g.small(Graviton2)과 CPU 가 달라 참고값.
+# 결과: 이 실행의 Summary + 아티팩트 mortal-bench(json · 빌드 로그 끝).
+name: mortal-bench
+
+# workflow_dispatch 는 이 파일이 기본 브랜치(master)에 있어야 Actions 에 뜬다. master 에 넣기 전에는
+# `git push origin HEAD:mortal-bench/<이름>` 처럼 mortal-bench/ 브랜치로 보낼 때만 돈다(그때 입력은 기본값).
+on:
+  push:
+    branches: ["mortal-bench/**"]
+  workflow_dispatch:
+    inputs:
+      repeat:
+        description: "판마다 반복 수(중앙값을 씀)"
+        default: "3"
+      threads:
+        description: "MORTAL_THREADS(onnxruntime 연산 스레드)"
+        default: "2"
+
+permissions:
+  contents: read
+
+jobs:
+  bench:
+    runs-on: ubuntu-24.04-arm
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: 이미지 빌드(linux/arm64, 시간 잼)
+        run: |
+          set -euo pipefail
+          start=$(date +%s)
+          docker build --platform linux/arm64 --progress=plain -t mortal-bench . 2>&1 | tee build.log | tail -5
+          echo "BUILD_SEC=$(( $(date +%s) - start ))" >> "$GITHUB_ENV"
+          docker image inspect mortal-bench --format '{{.Size}}' | awk '{printf "IMAGE_MB=%.0f\n", $1/1048576}' >> "$GITHUB_ENV"
+
+      - name: 이미지 안 점검
+        run: docker run --rm --entrypoint python mortal-bench -m app.mortal_review --self-check
+
+      - name: 컨테이너 띄우기(--cpus 2 --memory 2g)
+        run: |
+          set -euo pipefail
+          docker run -d --name mortal --cpus 2 --memory 2g -p 8000:8000 \
+            -e ALLOW_NO_AUTH=1 -e MORTAL_THREADS="${{ inputs.threads || '2' }}" \
+            -e MORTAL_RATE_PER_MIN=100000 -e MORTAL_RATE_BURST=100000 -e MORTAL_RATE_PER_HOUR=0 -e MORTAL_RATE_PER_DAY=0 \
+            mortal-bench
+          for i in $(seq 1 30); do
+            curl -sf http://127.0.0.1:8000/ > /dev/null && break
+            sleep 1
+          done
+          curl -sf http://127.0.0.1:8000/ | python3 -c 'import json,sys; b=json.load(sys.stdin); assert "/v2/review/mortal" in b["endpoints"]; print("up")'
+
+      - name: 측정
+        run: |
+          set -euo pipefail
+          python3 scripts/mortal_bench.py --url http://127.0.0.1:8000 --container mortal \
+            --repeat "${{ inputs.repeat || '3' }}" --out mortal-bench.json
+          {
+            echo "### Mortal 리뷰 ARM 측정(ubuntu-24.04-arm, --cpus 2 --memory 2g, MORTAL_THREADS=${{ inputs.threads || '2' }})"
+            echo "- 이미지 빌드 ${BUILD_SEC}초 · 크기 ${IMAGE_MB}MB · 커밋 ${GITHUB_SHA::7}"
+            echo '```json'
+            cat mortal-bench.json
+            echo '```'
+          } >> "$GITHUB_STEP_SUMMARY"
+
+      - name: 컨테이너 로그(끝)
+        if: always()
+        run: docker logs mortal 2>&1 | tail -40 || true
+
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: mortal-bench
+          path: |
+            mortal-bench.json
+            build.log
+          if-no-files-found: ignore

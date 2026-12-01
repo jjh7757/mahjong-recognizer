@@ -59,6 +59,33 @@ POST /v1/table       테이블 중앙 크롭 (강 4개 + 왕패)
 환경 변수: `REVIEW_MODEL`(없으면 `GEMINI_MODEL`) · `REVIEW_THINKING`(`default`/`low`/`off`, 기본 `low`) · 사진 판독과 따로 세는 요청 제한 `REVIEW_RATE_PER_MIN` · `REVIEW_RATE_BURST` · `REVIEW_RATE_PER_HOUR` · `REVIEW_RATE_PER_DAY`(기본 6 / 3 / 60 / 200).
 서버 없이 한 번 돌려 보기: `python scripts/review_try.py 사실표.json [--out 응답.json] [--fake]`.
 
+### 패보 리뷰 등급 `POST /v2/review/mortal` (JSON 본문, Gemini 없음)
+
+딥러닝 마작 AI **Mortal-S42**(가중치 Apache-2.0, 런타임 libriichi AGPL-3.0-or-later, `third_party/mortal/`)가 패보 한 국에서
+hero 결정마다 Q 값을 내고, 서버(`app/mortal_review.py`)가 실제 수와 견줘 등급을 매긴다. 모델은 `app/assets/mortal-s42.onnx`
+를 onnxruntime 으로(PyTorch 없음), 첫 호출 때 읽는다. 설계: mahjong_calc `docs/mortal_review_design_1201.md` 5 · 10절.
+
+- 요청: `{"tenhou6": {"log": [한 국]}, "hero": 0~3}` — 앱 `tenhou6_export.dart` 출력 그대로(자리는 천봉 자리 순). 남의 배패 · 뽑은 패는
+  보내도 서버가 `?` 로 가린다(hero 시점만). 깡(안깡 · 가깡 · 대명깡) 지원.
+- 응답: `{"status": "ok"|"dora_unknown"|"unsupported", "reason": str|null, "model": "mortal-s42", "onnx_sha256", "hero",
+  "grade_rule", "decisions": [{"n", "trigger", "actual", "best", "top": [[행동, Q, p], …최대 5], "delta", "p_actual", "grade",
+  "rank", "n_legal", "shanten", "at_furiten"}], "counts": {등급: 수}, "n_events", "elapsed_ms", "timing": {"work_ms", "infer_ms"}}`.
+  행동 이름: 버림 `1m`…`9s` · `E S W N P F C` · 적5 `5mr 5pr 5sr`, `Riichi` · `Chi(low|mid|high)` · `Pon` · `Kan` · `Hora` · `Ryukyoku` · `Pass`.
+- 등급(Δ = Q(1위) − Q(실제 수), p = softmax(Q/0.1) 의 실제 수 확률): `best` 실제 수가 1위 · `good` p ≥ 10% · `inaccuracy` Δ < 0.5 ·
+  `mistake` Δ < 1.5 · `blunder` Δ ≥ 1.5 · `forced` 합법수 1개 · `rule_violation` 실제 수가 합법수 밖(후리텐 론 등 — 등급 셈에서 뺌).
+- `dora_unknown`: 도라 표시패 기록이 없거나 표시패가 5장째가 됨(앱은 엔진 등급으로 대신). `unsupported`: hero 배패 없음 · 창깡 ·
+  변환 못 함 · libriichi 가 거절. 둘 다 200 + `reason`(판 전체 500 아님).
+- 오류: 401 키 · 413 본문 32KB 초과 · 422 모양 틀림 · 429 + `Retry-After`(이 라우트의 제한, 또는 앞 판이 밀림) · 503 libriichi 없음.
+  한 번에 한 판(스레드 하나), 기다리는 것까지 `MORTAL_QUEUE`(기본 2).
+- 환경 변수: `MORTAL_THREADS`(onnxruntime 연산 스레드, 기본 2) · `MORTAL_QUEUE` · 요청 제한 `MORTAL_RATE_PER_MIN` · `MORTAL_RATE_BURST` ·
+  `MORTAL_RATE_PER_HOUR` · `MORTAL_RATE_PER_DAY`(기본 10 / 4 / 200 / 1000).
+- 시험: `tests/test_mortal_review.py`(시험 자료 `tests/fixtures/mortal/` 21판, 이름 칸은 "플레이어 N"). libriichi 가 필요한 시험은
+  CI(`deploy.yml` test job)가 libriichi 를 빌드하고 `MORTAL_REQUIRED=1` 로 돌려 건너뛰지 않는다. 배포 job 은 push 전에 arm64
+  이미지 안에서 `python -m app.mortal_review --self-check`. 노트북 1단계와 같은 답 대조: `python scripts/mortal_compare.py <mortal_onnx 폴더>`.
+  ARM 측정: `.github/workflows/mortal-bench.yml`(손으로, 배포 없음) + `scripts/mortal_bench.py`.
+- 로컬에서 libriichi 빌드: `cd third_party/mortal && PYO3_PYTHON=<python> cargo build --release --locked -p libriichi --lib` 뒤
+  `target/release/libriichi.so`(Windows 는 `riichi.dll`)를 `libriichi<EXT_SUFFIX>`(예 `libriichi.cp312-win_amd64.pyd`) 이름으로 파이썬 경로에.
+
 ### 요청 제한 (요청당 1, 사진 수와 무관)
 
 - **토큰 버킷**: 한 번에 `RATE_BURST`(기본 20)개까지 몰아 보낼 수 있고, 분당 `RATE_PER_MIN`(기본 40)개씩 다시 찬다.
@@ -180,6 +207,8 @@ pytest   # master push 시 GitHub Actions 가 먼저 돌리고, 통과해야 배
 이 서버는 **GNU AGPL-3.0**(`LICENSE`)이고 비상업 프로젝트다. 강 끝(`app/river.py`)과 자리 틀(`app/seat.py`)의 패 위치 검출에
 쓰는 모델 `app/assets/mahjong-yolo11s.onnx` 는 nikmomo/Mahjong-YOLO(MIT, Copyright (c) 2024 Shin Zhang)의 YOLO11s 이고,
 학습 데이터는 Kaggle shinz114514 데이터셋(MIT), 학습 도구는 Ultralytics(학습한 모델 기본 AGPL-3.0)다.
+패보 리뷰 등급(`/v2/review/mortal`)은 Mortal 런타임 libriichi(upstream Equim-chan/Mortal `0cff2b5`, AGPL-3.0-or-later,
+소스 `third_party/mortal/`)와 Mortal-S42 가중치(Apache-2.0)를 ONNX 로 바꾼 `app/assets/mortal-s42.onnx` 를 쓴다.
 자세한 출처·Docker 이미지의 Python 의존성 라이선스 표·라이선스 전문은 `THIRD_PARTY_NOTICES.md`. 서버는 ultralytics 라이브러리
 없이 onnxruntime 으로만 돌린다. 네트워크로 쓰는 사람에게는 `/` 응답의 `source` 로 소스 받을 곳을 알린다(AGPL §13).
 

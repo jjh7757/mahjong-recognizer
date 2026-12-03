@@ -42,18 +42,9 @@
 | 시험 | pytest |
 
 ## 아키텍처
+![아키텍처](docs/architecture.png)
 
-```
-mahjong_calc 앱 ── 사진 · 사실표 JSON · 패보 JSON (X-Api-Key)
-      │
-      ▼
-Caddy → FastAPI (Docker, EC2 t4g.small)
-  ├─ 요청 제한: 토큰 버킷 + 시간 · 하루 상한
-  ├─ /v1 · /v2 판독: 틀 잡기(YOLO, onnxruntime) → 조각 → Gemini 비전 → 맞추기
-  ├─ /v2/local*: 검출 · 분류 · 역할 모델만(Gemini 없음)
-  ├─ /v2/review/explain: Gemini 해설 → 사실표 대조 검증 → 재요청 / 대체 문구
-  └─ /v2/review/mortal: libriichi + Mortal-S42 ONNX → 결정별 등급
-```
+파란 테두리는 이 저장소(판독 서버)가 맡는 부분입니다.
 
 ## 기술적 고민
 

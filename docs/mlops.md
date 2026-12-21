@@ -83,6 +83,21 @@ python -m eval.gate --evalset <manifest.json 이 있는 폴더> --out report.jso
 5. PR → test + eval 통과 → 병합 → 배포 → 운영 git_sha 확인.
 6. 모델이 좋아져서 기준을 올릴 때만, 같은 PR 에서 `--write-baseline` 으로 다시 잰 `eval/baseline.json` 을 함께 올린다(잰 그대로, 숫자를 고치지 않는다).
 
+## 재학습 파이프라인(손으로 시작)
+
+위 "모델 바꾸기" 1 ~ 5 를 실험 저장소의 `experiments/mlops/retrain.py` 가 단계로 잇는다. 첫 대상은 자리 검출기(tile-obb, 캐글 GPU) — 대상별 차이는 그 파일의 어댑터(`TARGETS`)에만 있다.
+실행 폴더 `experiments/mlops/retrain_runs/<run_id>/state.json` 이 단계 상태를 갖고, 끝난 단계는 다시 돌리지 않는다.
+
+```
+prepare(라벨 검토 표시 --labels-reviewed 필수) → kaggle-push★ → kaggle-pull → log(MLflow 실험 retrain-tile-det)
+  → gate(시험 worktree 에 등록부 항목 · 코드 기본 경로 → python -m eval.gate, 실패면 멈춤) → register(MLflow 버전, S3 push★) → pr(git push · gh pr create★)
+```
+
+- ★ 는 바깥에 효과가 있는 단계로, `--execute` 를 줄 때만 실제로 부른다(기본은 부를 명령만 보여 줌). 완전 자동 트리거는 두지 않는다 — 새 라벨이 저절로 생기지 않고, 학습 전 라벨 검토 규칙이 있다.
+- 커널은 운영 판(r8) 커널을 틀로 데이터셋 id · run_id 만 바꾸고, ultralytics 판을 고정하며, 데이터셋의 이미지 수 · 바이트 · 라벨 지문이 로컬과 다르면 바로 멈춘다(옛 데이터셋 버전으로 학습한 사고 방지).
+- **한계:** 게이트는 나빠짐만 막는다. 오프라인 시험에서 채택하지 않았던 9회차 검출기도 46/46 으로 통과했다 — 평가 세트 v1 사진을 운영 모델과 후보가 모두 학습했기 때문이다.
+  더 나은지 가르려면 학습에 안 쓴 사진(새 매장 사진, 또는 나눔 모델로 재는 평가)이 따로 있어야 한다.
+
 ## 되돌리기
 
 - **빠른 길(코드 배포 없이):** 운영 컨테이너의 env 로 옛 파일을 끼운다 — 예: `LOCAL_CLS_MODEL=/srv/app/app/assets/tile-cls-mnv3s-v2.onnx`.
@@ -97,7 +112,7 @@ python -m eval.gate --evalset <manifest.json 이 있는 폴더> --out report.jso
   같은 PR 에서 운영 모델로 `--write-baseline` 해 `eval/baseline.json` 을 다시 만든다. 다른 세트끼리의 숫자는 비교하지 않는다(게이트가 지문으로 막는다).
 - 평가 세트 manifest 에는 정답이 들어 있으므로 이 공개 저장소에는 넣지 않는다.
 
-## AWS(아직 없음 — 만들어야 돌아간다)
+## AWS 자원(2026-12-21 만듦)
 
 - 버킷 `mahjong-mlops-403187831140`(ap-northeast-2): `models/…`(ONNX), `evalsets/v1/…`(manifest.json + images/). 공개 접근 차단.
 - 역할 `arn:aws:iam::403187831140:role/mahjong-mlops-ci`: GitHub OIDC(`token.actions.githubusercontent.com`, 이 저장소)만 믿고,

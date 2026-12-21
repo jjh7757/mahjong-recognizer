@@ -193,6 +193,115 @@ class BodyLimit:
 app.add_middleware(BodyLimit)
 
 
+# ---------------------------------------------------------------- 구조화 요청 로그(MLOps 4단계, docs/mlops.md "운영 감시")
+# 요청마다 JSON 한 줄(logger recognizer.access). 칸: ts · evt · method · path · status · ms · git_sha · req_bytes · resp_bytes,
+# 라우트가 _access_note 로 더한 요약(/v2/localroles: roles · models). 사진 바이트 · 읽은 패 · API 키 · 쿼리 · 파일 이름은 넣지 않는다.
+# scripts/log_summary.py 가 이 줄을 모아 경로별 요청 수 · 오류율 · 처리 ms · 경고 비율을 낸다.
+access_log = logging.getLogger("recognizer.access")
+_access: ContextVar[dict | None] = ContextVar("access", default=None)
+LOW_CONF = 0.7  # 낮은 확신 패: 앱 lib/table/merge.dart 의 uncertainBelow 기본값과 같음
+
+
+def _access_note(**kw) -> None:
+    """이 요청의 접근 로그 줄에 칸을 더한다(미들웨어 밖이면 아무것도 안 함)."""
+    if (d := _access.get()) is not None:
+        d.update(kw)
+
+
+class AccessLog:
+    """순수 ASGI 미들웨어(본문을 읽지 않음): 응답 시작에서 상태 코드, 본문 조각에서 응답 크기, 끝에서 한 줄. 예외면 500 으로 적고 다시 던진다."""
+
+    def __init__(self, app):
+        self.app = app
+
+    async def __call__(self, scope, receive, send):
+        if scope["type"] != "http":
+            await self.app(scope, receive, send)
+            return
+        t0 = time.perf_counter()
+        note: dict = {}
+        token = _access.set(note)
+        st = {"status": 500, "resp_bytes": 0}
+
+        async def send_wrap(message):
+            if message["type"] == "http.response.start":
+                st["status"] = message["status"]
+            elif message["type"] == "http.response.body":
+                st["resp_bytes"] += len(message.get("body", b""))
+            await send(message)
+
+        try:
+            await self.app(scope, receive, send_wrap)
+        finally:
+            _access.reset(token)
+            length = dict(scope["headers"]).get(b"content-length", b"")
+            line = {"ts": time.strftime("%Y-%m-%dT%H:%M:%S", time.gmtime()) + "Z", "evt": "access", "method": scope.get("method"),
+                    "path": scope.get("path"), "status": st["status"], "ms": round((time.perf_counter() - t0) * 1000, 1),
+                    "git_sha": os.environ.get("GIT_SHA", "unknown"), "req_bytes": int(length) if length.isdigit() else None,
+                    "resp_bytes": st["resp_bytes"], **note}
+            access_log.info(json.dumps(line, ensure_ascii=False, separators=(",", ":")))
+
+
+app.add_middleware(AccessLog)  # 마지막에 더한 것이 가장 바깥 — BodyLimit 의 413 도 적힌다
+
+
+_model_tags: dict | None = None
+
+
+def _compute_model_tags() -> dict:
+    """/v2/localroles 가 여는 모델 파일의 sha256 앞 12자(등록부 models/registry.json 의 sha256 과 같은 뜻). 파일이 없으면 뺌. 한 번만 잰다."""
+    from . import local_read as lr
+    from . import roles
+
+    r = _local_reader
+    paths = {"det": getattr(r, "det_model", lr.DET_MODEL), "seat": getattr(r, "seat_model", lr.SEAT_MODEL),
+             "cls": getattr(r, "cls_model", lr.CLS_MODEL), "cls2": getattr(r, "alt_cls_model", lr.ALT_CLS_MODEL),
+             "role": roles.ROLE_MODEL}
+    out = {}
+    for k, pth in paths.items():
+        try:
+            if pth is not None and os.path.isfile(pth):
+                out[k] = digest_file(pth)[:12]
+        except OSError:
+            pass
+    return out
+
+
+async def _models_once() -> dict:
+    global _model_tags
+    if _model_tags is None:
+        _model_tags = await _run(_compute_model_tags)
+    return _model_tags
+
+
+def digest_file(path) -> str:
+    import hashlib
+
+    h = hashlib.sha256()
+    with open(path, "rb") as f:
+        for chunk in iter(lambda: f.read(1 << 20), b""):
+            h.update(chunk)
+    return h.hexdigest()
+
+
+def _roles_summary(out: dict) -> dict:
+    """/v2/localroles 응답 요약(응답에 실제로 있는 칸만): 틀을 잡았나 · block · 손패 장수(떼어 둔 패 포함) · 울기 수 · 낮은 확신 수 · wall_frame."""
+    s: dict = {}
+    if "framed" in out:
+        s["framed"] = bool(out["framed"])
+    if "block" in out:
+        s["block"] = bool(out["block"])
+    tiles = list(out.get("tiles") or []) + ([out["separate_tile"]] if out.get("separate_tile") else [])
+    if "tiles" in out:
+        s["tiles"] = len(tiles)
+        s["low_conf"] = sum(1 for t in tiles if isinstance(t, dict) and isinstance(t.get("conf"), (int, float)) and t["conf"] < LOW_CONF)
+    if "melds" in out:
+        s["melds"] = len(out["melds"] or [])
+    if isinstance(out.get("wall_frame"), str):
+        s["wall_frame"] = out["wall_frame"]
+    return s
+
+
 @app.on_event("startup")
 def startup() -> None:
     global recognizer, review_generator
@@ -641,6 +750,7 @@ async def observe_local_roles(image: UploadFile = File(...), x_api_key: str | No
             raise HTTPException(status_code=422, detail="sticks=ymin,xmin,ymax,xmax") from None
     jpeg = await _accept(image, x_api_key, max_side=4080)
     out = await _run(roles.read_roles, _get_local_reader(), jpeg, side, grid, mode, None, fr, src)
+    _access_note(roles=_roles_summary(out), models=await _models_once())
     log.info("localroles %s %s %s wall_frame=%s -> %s", image.filename, side, mode, out.get("wall_frame"), str({k: v for k, v in out.items() if k != "roles"})[:300])
     return out
 

@@ -6,3 +6,5 @@ training/runs/
 training/dataset*/
 *.pt
 .pytest_cache/
+# 모델 ONNX 는 git 에 넣지 않고 S3 에 둔다 — models/registry.json · scripts/models.py fetch (docs/mlops.md)
+app/assets/*.onnx

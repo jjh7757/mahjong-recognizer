@@ -137,6 +137,19 @@ def read_all(folder: Path, manifest: dict, threads: int, detail: bool) -> tuple[
     return rows, model_info(reader, net)
 
 
+# ---------------------------------------------------------------- 판정(게이트 · 정기 점검 eval/canary.py 가 같이 씀)
+def load_baseline(p: Path) -> dict:
+    return json.loads(Path(p).read_text(encoding="utf-8"))
+
+
+def verdict(summ: dict, set_sha: str, base: dict, extra: list[str] | None = None) -> dict:
+    """보고서의 verdict 칸. 규칙은 scoring.decide(맞음 · unsafe · 틀린 자동 반영 · 패 단위 · 오류 · 세트 지문) + [extra] 이유(모델 등록부 등)."""
+    ok, why = scoring.decide(summ, base["summary"], set_sha, base["evalset_set_sha256"])
+    why = why + list(extra or [])
+    return {"pass": ok and not why, "reasons": why,
+            "baseline": {"measured_at": base.get("measured_at"), "summary": base["summary"], "models": base.get("models")}}
+
+
 # ---------------------------------------------------------------- 보고
 def markdown(report: dict) -> str:
     s, v = report["summary"], report["verdict"]
@@ -216,11 +229,8 @@ def main(argv: list[str] | None = None) -> int:
                                "models": {k: v["sha256"] for k, v in models.items() if v}, "summary": summ})
             print("기준을 씀 →", bpath)
     elif a.baseline:
-        base = json.loads(Path(a.baseline).read_text(encoding="utf-8"))
-        ok, why = scoring.decide(summ, base["summary"], manifest["set_sha256"], base["evalset_set_sha256"])
-        why += model_problems(models)
-        report["verdict"] = {"pass": ok and not why, "reasons": why,
-                             "baseline": {"measured_at": base.get("measured_at"), "summary": base["summary"], "models": base.get("models")}}
+        base = load_baseline(Path(a.baseline))
+        report["verdict"] = verdict(summ, manifest["set_sha256"], base, model_problems(models))
         code = 0 if report["verdict"]["pass"] else 1
     elif summ["err"]:
         report["verdict"]["reasons"] = [f"판독 오류 err {summ['err']}"]

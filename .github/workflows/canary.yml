@@ -1,0 +1,89 @@
+# 운영 정기 점검(MLOps 4단계, docs/mlops.md "운영 감시"): 매일 한 번 평가 세트 사진을 운영 /v2/localroles 에 차례로 보내 채점하고
+# eval/baseline.json 과 비교한다. 운영에 손님 요청이 거의 없어 감시 데이터를 이 점검이 스스로 만든다.
+# 판정 실패면 잡 실패 → GitHub 기본 실패 메일. 비밀값 RECOGNIZER_API_KEY 가 없으면 Summary 에 적고 성공으로 끝낸다(경보 남발 방지).
+# schedule 은 기본 브랜치(master)에 이 파일이 있어야 돈다.
+name: canary
+
+on:
+  schedule:
+    - cron: "0 18 * * *"   # 매일 03:00 KST(UTC 18:00)
+  workflow_dispatch:
+
+permissions:
+  id-token: write   # OIDC → 평가 세트 읽기 역할
+  contents: read
+
+env:
+  AWS_REGION: ap-northeast-2
+  MLOPS_ROLE: arn:aws:iam::403187831140:role/mahjong-mlops-ci
+  MLOPS_BUCKET: mahjong-mlops-403187831140
+  EVALSET: v1
+  CANARY_URL: https://mahjong.ai-agent-develop.cloud
+
+concurrency:
+  group: canary
+  cancel-in-progress: false   # 하던 점검은 끝까지(운영에 겹쳐 보내지 않게 다음 실행은 기다림)
+
+jobs:
+  canary:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - name: 비밀값 확인
+        id: key
+        env:
+          RECOGNIZER_API_KEY: ${{ secrets.RECOGNIZER_API_KEY }}
+        run: |
+          if [ -z "$RECOGNIZER_API_KEY" ]; then
+            echo "skip=true" >> "$GITHUB_OUTPUT"
+            {
+              echo "### 운영 정기 점검: ⏭ 건너뜀"
+              echo ""
+              echo "비밀값 없음 — gh secret set RECOGNIZER_API_KEY 로 넣을 것(\`gh secret set RECOGNIZER_API_KEY -R jjh7757/mahjong-recognizer\`)"
+            } >> "$GITHUB_STEP_SUMMARY"
+            echo "::notice::비밀값 RECOGNIZER_API_KEY 없음 — 정기 점검 건너뜀"
+          else
+            echo "skip=false" >> "$GITHUB_OUTPUT"
+          fi
+          echo "date=$(TZ=Asia/Seoul date +%Y%m%d-%H%M)" >> "$GITHUB_OUTPUT"
+
+      - uses: actions/checkout@v4
+        if: steps.key.outputs.skip != 'true'
+
+      - uses: actions/setup-python@v5
+        if: steps.key.outputs.skip != 'true'
+        with:
+          python-version: "3.12"   # eval/canary.py 는 표준 라이브러리만 쓴다(pip 설치 없음)
+
+      - name: AWS 자격증명 (OIDC, 모델·평가 세트 읽기 역할)
+        if: steps.key.outputs.skip != 'true'
+        uses: aws-actions/configure-aws-credentials@v4
+        with:
+          role-to-assume: ${{ env.MLOPS_ROLE }}
+          aws-region: ${{ env.AWS_REGION }}
+
+      - name: 평가 세트 받기
+        if: steps.key.outputs.skip != 'true'
+        run: aws s3 sync --only-show-errors "s3://$MLOPS_BUCKET/evalsets/$EVALSET/" evalset/
+
+      - name: 정기 점검
+        if: steps.key.outputs.skip != 'true'
+        env:
+          RECOGNIZER_API_KEY: ${{ secrets.RECOGNIZER_API_KEY }}
+        run: |
+          set +e
+          python -m eval.canary --evalset evalset --out canary-report.json --url "$CANARY_URL" \
+            --baseline eval/baseline.json --md "$GITHUB_STEP_SUMMARY"
+          code=$?
+          set -e
+          if [ "$code" = "78" ]; then echo "::notice::키 없음 — 건너뜀"; exit 0; fi
+          exit "$code"
+
+      - name: 보고서 올리기
+        if: always() && steps.key.outputs.skip != 'true'
+        uses: actions/upload-artifact@v4
+        with:
+          name: canary-report-${{ steps.key.outputs.date }}
+          path: canary-report.json
+          retention-days: 90
+          if-no-files-found: ignore

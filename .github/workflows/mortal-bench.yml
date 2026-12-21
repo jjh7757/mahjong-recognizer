@@ -19,6 +19,7 @@ on:
 
 permissions:
   contents: read
+  id-token: write   # 모델 받기(S3, 읽기 전용 역할)용 OIDC
 
 jobs:
   bench:
@@ -26,6 +27,15 @@ jobs:
     timeout-minutes: 60
     steps:
       - uses: actions/checkout@v4
+
+      # 모델 ONNX 는 git 에 없다(docs/mlops.md) — 이미지에 들어가도록 빌드 전에 받는다
+      - name: AWS 자격증명 (OIDC, 모델 읽기 역할)
+        uses: aws-actions/configure-aws-credentials@v4
+        with:
+          role-to-assume: arn:aws:iam::403187831140:role/mahjong-mlops-ci
+          aws-region: ap-northeast-2
+      - name: 모델 받기(등록부 active, sha256 확인)
+        run: python3 scripts/models.py fetch
 
       - name: 이미지 빌드(linux/arm64, 시간 잼)
         run: |

@@ -1,0 +1,26 @@
+{
+ "measured_at": "2026-12-21T16:54:20+0900",
+ "evalset_set_sha256": "efbb28385a7a91e38ffc164f7b71a61a16c1b78c4a8b3738ba77f78ba2e89a62",
+ "models": {
+  "det": "7572004b814b283992e50cea565f935a761605182328bb0f375d9293b7ef1ca5",
+  "seat": "202c186e43824b14e1c40424b1a9740775ec555e692ccbd49e339869888e39c1",
+  "cls": "c1fc0faf591c613e597685f8d05d5fedfc608d3c05ea99b39065a0fb16e5f377",
+  "cls2": "38daf4d16e3e17a914840e9a0936ba48257066d1be9a117905ce8ef0e190f929",
+  "role": "1d7124c588d175b46fe7ab354670f13df930b1579b88391b6b0b35d72a2a1b37"
+ },
+ "summary": {
+  "n": 46,
+  "ok": 46,
+  "hit": 606,
+  "want": 606,
+  "unsafe": 0,
+  "bad_auto": 0,
+  "unsafe_app": 0,
+  "bad_auto_app": 0,
+  "err": 0,
+  "hit_rate": 1.0,
+  "time_median_s": 1.938,
+  "time_p90_s": 2.234,
+  "time_max_s": 3.179
+ }
+}

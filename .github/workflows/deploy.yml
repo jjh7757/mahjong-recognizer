@@ -4,7 +4,15 @@ name: deploy
 on:
   push:
     branches: [master]
-    paths-ignore:          # 문서·클라이언트 스크립트만 바뀌면 빌드·배포 안 함
+    paths-ignore:          # 문서·클라이언트 스크립트만 바뀌면 빌드·배포 안 함(models/registry.json · eval/** 는 여기 안 걸려 돈다)
+      - "**.md"
+      - "docs/**"
+      - "scripts/**"
+      - "LICENSE"
+  # PR(master 대상): test + eval 게이트만 돌고 배포는 안 한다(deploy 잡의 if). 모델 교체는 registry.json 을 고치는 PR 로(docs/mlops.md)
+  pull_request:
+    branches: [master]
+    paths-ignore:
       - "**.md"
       - "docs/**"
       - "scripts/**"
@@ -19,6 +27,10 @@ env:
   AWS_REGION: ap-northeast-2
   APP_NAME: mahjong-recognizer
   INSTANCE_ID: i-05ee0665bbba15a52
+  # MLOps: 모델 ONNX 는 git 에 없고 S3 에 있다(models/registry.json · scripts/models.py). 이 역할은 모델·평가 세트 읽기만
+  MLOPS_ROLE: arn:aws:iam::403187831140:role/mahjong-mlops-ci
+  MLOPS_BUCKET: mahjong-mlops-403187831140
+  EVALSET: v1
 
 concurrency:
   group: deploy-${{ github.ref }}
@@ -34,6 +46,13 @@ jobs:
         with:
           python-version: "3.12"   # Dockerfile 과 같은 버전
           cache: pip
+      - name: AWS 자격증명 (OIDC, 모델 읽기 역할)
+        uses: aws-actions/configure-aws-credentials@v4
+        with:
+          role-to-assume: ${{ env.MLOPS_ROLE }}
+          aws-region: ${{ env.AWS_REGION }}
+      - name: 모델 받기(등록부 active, sha256 확인)
+        run: python scripts/models.py fetch
       - run: pip install -r requirements-dev.txt
       # Mortal 리뷰(/v2/review/mortal)의 libriichi(Rust 확장)를 여기서 빌드한다. MORTAL_REQUIRED=1 이면 libriichi 가 없을 때
       # tests/test_mortal_review.py 가 건너뛰지 않고 수집 단계에서 실패한다(조용히 건너뛰기 금지, 설계서 10절 4).
@@ -59,11 +78,52 @@ jobs:
         env:
           MORTAL_REQUIRED: "1"
 
+  # 평가 게이트: 고정 평가 세트(S3 evalsets/<EVALSET>/, 정답이 들어 있어 저장소 밖)를 서버 코드로 읽어 eval/baseline.json 과 비교.
+  # unsafe·틀린 자동 반영이 늘거나 맞음이 줄거나 패 단위가 2%p 넘게 떨어지면 실패 → deploy 안 함
+  eval:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+          cache: pip
+      - name: AWS 자격증명 (OIDC, 모델·평가 세트 읽기 역할)
+        uses: aws-actions/configure-aws-credentials@v4
+        with:
+          role-to-assume: ${{ env.MLOPS_ROLE }}
+          aws-region: ${{ env.AWS_REGION }}
+      - name: 모델 받기(등록부 active, sha256 확인)
+        run: python scripts/models.py fetch
+      - name: 평가 세트 받기
+        run: aws s3 sync --only-show-errors "s3://$MLOPS_BUCKET/evalsets/$EVALSET/" evalset/
+      - run: pip install -r requirements.txt
+      - name: 평가 게이트
+        run: python -m eval.gate --evalset evalset --out eval-report.json --baseline eval/baseline.json --md "$GITHUB_STEP_SUMMARY"
+      - name: 보고서 올리기
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: eval-report
+          path: eval-report.json
+          if-no-files-found: warn
+
   deploy:
-    needs: test
+    needs: [test, eval]
+    # PR 에서는 test + eval 만. 배포는 master push · 손으로 돌릴 때만
+    if: github.event_name == 'push' || github.event_name == 'workflow_dispatch'
     runs-on: ubuntu-24.04-arm
     steps:
       - uses: actions/checkout@v4
+
+      # 모델 받기만 MLOps 역할로 먼저(이미지에 app/assets/*.onnx 가 들어가야 한다), ECR·SSM 은 아래에서 지금 역할로 다시
+      - name: AWS 자격증명 (OIDC, 모델 읽기 역할)
+        uses: aws-actions/configure-aws-credentials@v4
+        with:
+          role-to-assume: ${{ env.MLOPS_ROLE }}
+          aws-region: ${{ env.AWS_REGION }}
+      - name: 모델 받기(등록부 active, sha256 확인)
+        run: python3 scripts/models.py fetch
 
       - name: AWS 자격증명 (OIDC)
         uses: aws-actions/configure-aws-credentials@v4

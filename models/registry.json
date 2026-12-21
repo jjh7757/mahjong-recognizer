@@ -1,0 +1,340 @@
+{
+ "schema": 1,
+ "note": "서버가 쓰는 ONNX 모델 등록부. 파일 자체는 git 에 넣지 않고(.gitignore app/assets/*.onnx) S3 에 둔다 — scripts/models.py verify|fetch|push. status: active = 운영 기본값(코드의 기본 경로), rollback = 되돌리기용 옛 버전(env 로 끼움). 흐름·되돌리기는 docs/mlops.md. metrics_tables 는 mahjong_calc docs/metrics.md 의 표 번호(커밋 메시지·코드 주석·metrics.md 에서 찾은 것만, 모르면 null).",
+ "bucket": "mahjong-mlops-403187831140",
+ "region": "ap-northeast-2",
+ "models": [
+  {
+   "name": "tile-yolo26n",
+   "file": "app/assets/tile-yolo26n.onnx",
+   "sha256": "7572004b814b283992e50cea565f935a761605182328bb0f375d9293b7ef1ca5",
+   "bytes": 10306570,
+   "status": "active",
+   "env": "LOCAL_DET_MODEL",
+   "role": "패 검출기(YOLO26n 2회차, 축 상자) — 강 끝·표시패(/v2/locallast3·/v2/localdora)와, 자리 판독 검출기 파일이 없을 때의 대체",
+   "s3_key": "models/tile-yolo26n/7572004b814b.onnx",
+   "provenance": {
+    "introduced_commit": "80d48ac",
+    "last_commit": "80d48ac",
+    "train_script": "experiments/tile_classifier/det_kernel/train_det.py",
+    "export_script": "experiments/tile_classifier/server_bench/prep_deploy.py",
+    "data": "2회차 라벨(1회차 검출값을 det_relabel.py·det_review.py 로 눈으로 고친 상자 2,241개), 캐글 jjh7757/mahjong-tile-det 에서 전부로 학습한 final.onnx(det_eval --r2 의 kaggle_out_r2) 를 prep_deploy.py 가 복사",
+    "metrics_tables": [
+     "1-26",
+     "1-28",
+     "1-29",
+     "1-80"
+    ]
+   },
+   "mlflow": {
+    "model_name": "tile-det",
+    "version": 1
+   }
+  },
+  {
+   "name": "tile-obb-r8",
+   "file": "app/assets/tile-obb-r8.onnx",
+   "sha256": "202c186e43824b14e1c40424b1a9740775ec555e692ccbd49e339869888e39c1",
+   "bytes": 10426012,
+   "status": "active",
+   "env": "LOCAL_SEAT_MODEL",
+   "role": "자리 판독 검출기(YOLO26n-OBB 8회차, 회전 상자 앞면·뒷면) — /v2/localseat·/v2/localroles",
+   "s3_key": "models/tile-obb-r8/202c186e4382.onnx",
+   "provenance": {
+    "introduced_commit": "b57e2ce",
+    "last_commit": "b57e2ce",
+    "train_script": "experiments/tile_classifier/det_kernel_r8/train_det_r8.py",
+    "export_script": null,
+    "data": "det_build.py --rim-blank --neg --backs --obb --recolor 데이터셋(ds_r8, 재색칠 사본은 학습 전용 증강), 캐글 GPU, final = 개발 35장 전부로 학습",
+    "metrics_tables": [
+     "1-69",
+     "1-70",
+     "1-71"
+    ]
+   },
+   "mlflow": {
+    "model_name": "tile-obb",
+    "version": 1
+   }
+  },
+  {
+   "name": "tile-cls-mnv3s-v3",
+   "file": "app/assets/tile-cls-mnv3s-v3.onnx",
+   "sha256": "c1fc0faf591c613e597685f8d05d5fedfc608d3c05ea99b39065a0fb16e5f377",
+   "bytes": 6232723,
+   "status": "active",
+   "env": "LOCAL_CLS_MODEL",
+   "role": "패 종류 분류기(MobileNetV3 Small, 128px 크롭 → 37종) — 판독 답에 쓰는 주 분류기",
+   "s3_key": "models/tile-cls-mnv3s-v3/c1fc0faf591c.onnx",
+   "provenance": {
+    "introduced_commit": "641681b",
+    "last_commit": "641681b",
+    "train_script": "experiments/tile_classifier/train.py",
+    "export_script": null,
+    "data": "cls6_all(씨드 10): 합성 장면 크롭 사전학습 + 실제 크롭 미세 조정, 180° 뒤집기 증강(--synth-pre --rot180 --tag cls6 --seed-offset 10), review.py 라벨 고침(FIX 4·DROP 2) 뒤",
+    "metrics_tables": [
+     "1-116",
+     "1-118",
+     "1-119"
+    ]
+   },
+   "mlflow": {
+    "model_name": "tile-cls",
+    "version": 3
+   }
+  },
+  {
+   "name": "tile-cls-alt-v3",
+   "file": "app/assets/tile-cls-alt-v3.onnx",
+   "sha256": "38daf4d16e3e17a914840e9a0936ba48257066d1be9a117905ce8ef0e190f929",
+   "bytes": 6232723,
+   "status": "active",
+   "env": "LOCAL_ALT_CLS_MODEL",
+   "role": "두 번째 분류기(같은 설정·다른 씨드) — 불확실성 신호 S3 전용, 답에는 안 씀",
+   "s3_key": "models/tile-cls-alt-v3/38daf4d16e3e.onnx",
+   "provenance": {
+    "introduced_commit": "641681b",
+    "last_commit": "641681b",
+    "train_script": "experiments/tile_classifier/train.py",
+    "export_script": null,
+    "data": "cls6_all_s1(씨드 11): tile-cls-mnv3s-v3 와 같은 학습 묶음·설정",
+    "metrics_tables": [
+     "1-116",
+     "1-118",
+     "1-119"
+    ]
+   },
+   "mlflow": {
+    "model_name": "tile-cls-alt",
+    "version": 3
+   }
+  },
+  {
+   "name": "tile-roles-v3r15d",
+   "file": "app/assets/tile-roles-v3r15d.onnx",
+   "sha256": "1d7124c588d175b46fe7ab354670f13df930b1579b88391b6b0b35d72a2a1b37",
+   "bytes": 1335149,
+   "status": "active",
+   "env": "LOCAL_ROLE_MODEL",
+   "role": "상자 역할 모델(손패·울기·강·표시패·짝·떼어 둔 패, 11칸 입력) — /v2/localroles",
+   "s3_key": "models/tile-roles-v3r15d/1d7124c588d1.onnx",
+   "provenance": {
+    "introduced_commit": "596101e",
+    "last_commit": "596101e",
+    "train_script": "experiments/tile_classifier/role_v3r15d_run.py",
+    "export_script": "experiments/tile_classifier/role_v3_export.py",
+    "data": "생성기 v3 합성 사전학습(외톨이 앞면 포함) + 실제 라벨 v2 33장 미세 조정, 무작위 빠짐은 강·뒷면만, 외톨이 앞면은 '손패·울기·떼어 둔 패 아님' 손실(ROLE_OTHER_NEG=1 ROLE_DROP_SAFE=1 ROLE_LOOSE_SHIFT=1 ROLE_SYNTH_V3_ROT=15)",
+    "metrics_tables": [
+     "1-138~1-146"
+    ]
+   },
+   "mlflow": {
+    "model_name": "tile-roles",
+    "version": 3
+   }
+  },
+  {
+   "name": "mahjong-yolo11s",
+   "file": "app/assets/mahjong-yolo11s.onnx",
+   "sha256": "ac3747c42dfe41682fc0436909574032fdd90717bcd14d42b2d41181b12124eb",
+   "bytes": 37963138,
+   "status": "active",
+   "env": null,
+   "role": "제3자 패 검출기(YOLO11s) — 강 틀(app/river.py, /v2/last3)·Gemini 자리 판독 틀(app/seat.py). 경로는 코드 상수(바꿀 env 없음)",
+   "s3_key": "models/mahjong-yolo11s/ac3747c42dfe.onnx",
+   "provenance": {
+    "introduced_commit": "93088d6",
+    "last_commit": "93088d6",
+    "train_script": null,
+    "export_script": null,
+    "data": "제3자 모델 nikmomo/Mahjong-YOLO(mahjong-yolos-best.onnx, 고치지 않고 이름만 바꿈) — 출처·라이선스는 THIRD_PARTY_NOTICES.md",
+    "metrics_tables": [
+     "2-3",
+     "3"
+    ]
+   },
+   "mlflow": {
+    "model_name": "river-yolo11s",
+    "version": 1
+   }
+  },
+  {
+   "name": "mortal-s42",
+   "file": "app/assets/mortal-s42.onnx",
+   "sha256": "30381bf21389e2d25d3edf48fed11bf772336ef3daeee67d1bdae7fb9dd30cb4",
+   "bytes": 43673425,
+   "status": "active",
+   "env": null,
+   "role": "패보 리뷰 등급(POST /v2/review/mortal)의 Mortal-S42 Q 값 모델 — app/mortal_review.py 가 첫 호출 때 sha256(ONNX_SHA256)을 대조. 경로는 코드 상수",
+   "s3_key": "models/mortal-s42/30381bf21389.onnx",
+   "provenance": {
+    "introduced_commit": "fdcb659",
+    "last_commit": "fdcb659",
+    "train_script": null,
+    "export_script": "experiments/paifu_review/mortal_onnx/export_onnx.py",
+    "data": "제3자 가중치 Mortal-S42 S42.8k(Hugging Face haor/Mortal-S42, weights/s42-inference.pth)를 ONNX 로 내보냄 — 출처·라이선스는 THIRD_PARTY_NOTICES.md",
+    "metrics_tables": [
+     "16-19",
+     "16-20",
+     "16-22"
+    ]
+   },
+   "mlflow": {
+    "model_name": "mortal-s42",
+    "version": 1
+   }
+  },
+  {
+   "name": "tile-cls-mnv3s-v2",
+   "file": "app/assets/tile-cls-mnv3s-v2.onnx",
+   "sha256": "06886e86794db5407408c32799db1e915065df071af33f915f12adb960b8db66",
+   "bytes": 6232723,
+   "status": "rollback",
+   "env": "LOCAL_CLS_MODEL",
+   "role": "주 분류기 v2(되돌리기용)",
+   "s3_key": "models/tile-cls-mnv3s-v2/06886e86794d.onnx",
+   "provenance": {
+    "introduced_commit": "599473e",
+    "last_commit": "599473e",
+    "train_script": "experiments/tile_classifier/train.py",
+    "export_script": null,
+    "data": "cls4_all(씨드 10): 합성 장면 크롭 사전학습 + 운영과 같은 미세 조정(--synth-pre --tag cls4 --seed-offset 10)",
+    "metrics_tables": [
+     "1-99",
+     "1-100"
+    ]
+   },
+   "mlflow": {
+    "model_name": "tile-cls",
+    "version": 2
+   }
+  },
+  {
+   "name": "tile-cls-alt-v2",
+   "file": "app/assets/tile-cls-alt-v2.onnx",
+   "sha256": "b44c8d70db7135600ffaaa0a8d950fbc172d832367d5005000b2809668fbb195",
+   "bytes": 6232723,
+   "status": "rollback",
+   "env": "LOCAL_ALT_CLS_MODEL",
+   "role": "두 번째 분류기 v2(되돌리기용)",
+   "s3_key": "models/tile-cls-alt-v2/b44c8d70db71.onnx",
+   "provenance": {
+    "introduced_commit": "599473e",
+    "last_commit": "599473e",
+    "train_script": "experiments/tile_classifier/train.py",
+    "export_script": null,
+    "data": "cls4_all_s1(씨드 11): tile-cls-mnv3s-v2 와 같은 학습 묶음·설정",
+    "metrics_tables": [
+     "1-99",
+     "1-100"
+    ]
+   },
+   "mlflow": {
+    "model_name": "tile-cls-alt",
+    "version": 2
+   }
+  },
+  {
+   "name": "tile-cls-mnv3s",
+   "file": "app/assets/tile-cls-mnv3s.onnx",
+   "sha256": "6849d8f46c69096bd6e9d19f73e36ff3d6e4415ca925e2e790666fc79087011b",
+   "bytes": 6232723,
+   "status": "rollback",
+   "env": "LOCAL_CLS_MODEL",
+   "role": "주 분류기 첫 판(되돌리기용)",
+   "s3_key": "models/tile-cls-mnv3s/6849d8f46c69.onnx",
+   "provenance": {
+    "introduced_commit": "80d48ac",
+    "last_commit": "80d48ac",
+    "train_script": "experiments/tile_classifier/server_bench/prep_deploy.py",
+    "export_script": "experiments/tile_classifier/server_bench/prep_deploy.py",
+    "data": "cls_all(씨드 0): 고친 라벨 크롭 전부(det_eval 기본 크롭 + rw.extra 수확분)로 학습",
+    "metrics_tables": [
+     "1-26",
+     "1-28",
+     "1-29"
+    ]
+   },
+   "mlflow": {
+    "model_name": "tile-cls",
+    "version": 1
+   }
+  },
+  {
+   "name": "tile-cls-alt",
+   "file": "app/assets/tile-cls-alt.onnx",
+   "sha256": "749b6511c751d2517d68bad360a840b55bde85fb376b3c3c32bb37769b63567f",
+   "bytes": 6232723,
+   "status": "rollback",
+   "env": "LOCAL_ALT_CLS_MODEL",
+   "role": "두 번째 분류기 첫 판(되돌리기용)",
+   "s3_key": "models/tile-cls-alt/749b6511c751.onnx",
+   "provenance": {
+    "introduced_commit": "c4484dd",
+    "last_commit": "c4484dd",
+    "train_script": "experiments/tile_classifier/server_bench/prep_alt_cls.py",
+    "export_script": null,
+    "data": "cls_all_s1(씨드 1): tile-cls-mnv3s 와 같은 학습 묶음",
+    "metrics_tables": [
+     "1-93"
+    ]
+   },
+   "mlflow": {
+    "model_name": "tile-cls-alt",
+    "version": 1
+   }
+  },
+  {
+   "name": "tile-roles-rot",
+   "file": "app/assets/tile-roles-rot.onnx",
+   "sha256": "a4ff03e2bc5526243d72a95d46ad4476de1f96df974935e38475e4a81a1d5a58",
+   "bytes": 1335149,
+   "status": "rollback",
+   "env": "LOCAL_ROLE_MODEL",
+   "role": "역할 모델 11칸(회전 상자 크기·기울기 + 뒷면 토큰, 되돌리기용)",
+   "s3_key": "models/tile-roles-rot/a4ff03e2bc55.onnx",
+   "provenance": {
+    "introduced_commit": "bacd3f6",
+    "last_commit": "c4484dd",
+    "train_script": "experiments/tile_classifier/role_field.py",
+    "export_script": "experiments/tile_classifier/role_export.py",
+    "data": "role_all_rot.pt: role_set.py --feat rot 합성 8,000 사전학습(pre_synth8k_rot.pt) + 라벨 고친 실제 사진 미세 조정, 3씨드. c4484dd 에서 seeds 출력이 있는 꼴로 다시 내보냄(평균 출력 차 0)",
+    "metrics_tables": [
+     "1-78",
+     "1-79",
+     "1-80",
+     "1-93"
+    ]
+   },
+   "mlflow": {
+    "model_name": "tile-roles",
+    "version": 2
+   }
+  },
+  {
+   "name": "tile-roles",
+   "file": "app/assets/tile-roles.onnx",
+   "sha256": "59881c851c0ded0285ba18b5f9a73345401f89b5e7b881ff1bae0bd9d7ae8c31",
+   "bytes": 1333586,
+   "status": "rollback",
+   "env": "LOCAL_ROLE_MODEL",
+   "role": "역할 모델 첫 판 9칸(뒷면 없음, 되돌리기용)",
+   "s3_key": "models/tile-roles/59881c851c0d.onnx",
+   "provenance": {
+    "introduced_commit": "b57e2ce",
+    "last_commit": "b57e2ce",
+    "train_script": null,
+    "export_script": "experiments/tile_classifier/role_export.py",
+    "data": "role_nb_all.pt(뒷면 없음, 실제 25장 전부 미세 조정, 3씨드를 ONNX 하나로) — .pt 를 만든 학습 명령은 기록에서 못 찾음",
+    "metrics_tables": [
+     "1-70",
+     "1-71"
+    ]
+   },
+   "mlflow": {
+    "model_name": "tile-roles",
+    "version": 1
+   }
+  }
+ ]
+}

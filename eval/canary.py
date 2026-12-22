@@ -10,7 +10,7 @@
   서버는 prepare_image(4080) → read_roles(hybrid) 를 돌리므로 게이트(eval/gate.py 의 in-process 읽기)와 같은 경로다.
 - 장면은 하나씩 차례로 보낸다(동시 요청 없음 — 운영 서버는 t4g.small). 429 는 Retry-After 만큼 쉬고 다시, 5xx·연결 오류는 한 번 더.
 - 채점은 eval/scoring.py, 판정은 eval/gate.verdict(게이트와 같은 규칙: 맞음 · unsafe · 틀린 자동 반영 · 패 단위 · 오류 · 세트 지문) +
-  시간 경보(장면 응답 시간 p90 > 기준 p90 × TIME_FACTOR 이면 실패, 근거는 docs/mlops.md "운영 감시").
+  시간 경보(서버 안 판독 시간 p90 > 기준 p90 × TIME_FACTOR 이면 실패, 망 · 업로드가 든 응답 시간은 기록만, 근거는 docs/mlops.md "운영 감시").
 - 보고서에 정답·읽은 패는 넣지 않는다(공개 저장소 산출물 — 게이트와 같음). API 키는 환경 변수 RECOGNIZER_API_KEY 에서만 읽고 어디에도 쓰지 않는다.
 - 종료 코드: 통과 0 · 실패 1 · 키 없음으로 건너뜀 78(SKIPPED, 워크플로가 실패와 구분).
 """
@@ -34,8 +34,8 @@ DEFAULT_URL = "https://mahjong.ai-agent-develop.cloud"
 ROUTE = "/v2/localroles"
 MODE = "hybrid"
 GRID_SRC = "saved"  # 앱의 저장 격자. 서버 WALL_FRAME=hybrid 에서 saved 는 격자 그대로(게이트의 grid_src 없음과 같은 경로)
-# 시간 경보: 장면 응답 시간 p90 이 기준 p90 의 이 배수를 넘으면 실패. 기준 p90 은 게이트(로컬 in-process)로 잰 값이고
-# 여기 시간은 망 · 업로드 포함 응답 시간이라 평소에도 더 길다 — 2 배는 "평소의 망 몫 + 여유" 를 넘는 큰 느려짐만 잡으려는 값(docs/mlops.md).
+# 시간 경보: 서버 안 판독 시간(응답 ms.total) p90 이 기준 p90 의 이 배수를 넘으면 실패. 기준 p90 은 게이트(로컬 in-process)로 잰 값.
+# 응답 시간으로 판정하지 않는 까닭: GitHub 러너에서는 업로드 몫이 커서 서버가 평소와 같아도 문턱에 가까워진다(docs/mlops.md).
 TIME_FACTOR = 2.0
 TIMEOUT_S = 120
 MAX_429 = 3  # 429 를 받았을 때 다시 보내는 횟수
@@ -142,13 +142,17 @@ def time_stats(xs: list[float]) -> dict:
     return {"median": round(statistics.median(xs), 3), "p90": round(scoring.p90(xs), 3), "max": round(max(xs), 3)}
 
 
-def time_alarm(summ: dict, base_summ: dict, factor: float = TIME_FACTOR) -> list[str]:
-    """장면 응답 시간 p90 > 기준 p90 × factor 이면 이유 하나."""
-    cur, ref = summ.get("time_p90_s"), base_summ.get("time_p90_s")
-    if cur is None or not ref:
+def time_alarm(rows: list[dict], base_summ: dict, factor: float = TIME_FACTOR) -> list[str]:
+    """서버 안 판독 시간 p90 > 기준 p90 × factor 이면 이유 하나. 읽은 응답에 그 시간이 없으면 조용히 통과시키지 않고 그것도 이유로."""
+    done = [r for r in rows if r["err"] is None]
+    if not done:
         return []
-    if cur > ref * factor:
-        return [f"응답 시간 p90 {cur:.3f}s > 기준 p90 {ref:.3f}s × {factor:g} = {ref * factor:.3f}s"]
+    ms = [r["server_ms"] for r in done if isinstance(r.get("server_ms"), (int, float))]
+    if len(ms) < len(done):
+        return [f"서버 안 판독 시간(ms.total) 없는 응답 {len(done) - len(ms)}/{len(done)} — 느려졌는지 판정할 수 없음"]
+    cur, ref = scoring.p90(ms) / 1000, base_summ.get("time_p90_s")
+    if ref and cur > ref * factor:
+        return [f"서버 안 판독 시간 p90 {cur:.3f}s > 기준 p90 {ref:.3f}s × {factor:g} = {ref * factor:.3f}s"]
     return []
 
 
@@ -167,7 +171,7 @@ def markdown(report: dict) -> str:
     lines += [f"| {k} | {s.get(k, '')} | {b.get(k, '')} |" for k in keys]
     st = report.get("server_time_s") or {}
     if st:
-        lines += ["", f"서버 안 판독 시간(응답 ms.total, 디코딩 제외) 중앙 {st.get('median')} / p90 {st.get('p90')} / 최대 {st.get('max')} 초 · "
+        lines += ["", f"서버 안 판독 시간(응답 ms.total — 시간 경보는 이 p90 으로, 위 표의 시간은 망 포함 응답 시간) 중앙 {st.get('median')} / p90 {st.get('p90')} / 최대 {st.get('max')} 초 · "
                       f"다시 보냄 {report['retries']}회 · 시간 경보 기준 × {report['config']['time_factor']:g}"]
     if v["reasons"]:
         lines += ["", "**실패 이유**", *[f"- {r}" for r in v["reasons"]]]
@@ -206,7 +210,8 @@ def run(folder: Path, url: str, key: str | None, baseline: Path | None, factor: 
         "server": {"git_sha": (h or {}).get("git_sha"), "status": (h or {}).get("status"), "error": herr},
         "evalset": {"version": manifest["version"], "set_sha256": manifest["set_sha256"], "n_scenes": len(manifest["scenes"])},
         "config": {"route": ROUTE, "mode": MODE, "grid_src": GRID_SRC, "sequential": True, "time_factor": factor,
-                   "time_basis": "응답 시간(요청 보내기 시작 ~ 응답 다 받음, 망 · 업로드 포함)"},
+                   "time_basis": "summary 의 시간 = 응답 시간(요청 보내기 시작 ~ 응답 다 받음, 망 · 업로드 포함)",
+                   "time_alarm_basis": "서버 안 판독 시간(응답 ms.total) p90"},
         "summary": summ,
         "server_time_s": time_stats([r["server_ms"] / 1000 for r in rows if isinstance(r.get("server_ms"), (int, float))]),
         "retries": sum(r["retries"] for r in rows),
@@ -220,7 +225,7 @@ def run(folder: Path, url: str, key: str | None, baseline: Path | None, factor: 
         extra.append(f"장면 {len(rows)}/{len(manifest['scenes'])} 만 보냄")
     if baseline is not None:
         base = gate.load_baseline(baseline)
-        extra += time_alarm(summ, base["summary"], factor)
+        extra += time_alarm(rows, base["summary"], factor)
         report["verdict"] = gate.verdict(summ, manifest["set_sha256"], base, extra)
         code = 0 if report["verdict"]["pass"] else 1
     else:

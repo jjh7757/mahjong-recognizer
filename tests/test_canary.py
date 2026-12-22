@@ -33,8 +33,8 @@ def _baseline(tmp_path, m, ok, p90=2.0):
     return p
 
 
-def _answer(tiles):
-    return {"tiles": [{"tile": t, "conf": 0.9} for t in tiles], "separate_tile": None, "melds": [], "block": False, "ms": {"total": 900}}
+def _answer(tiles, ms=900):
+    return {"tiles": [{"tile": t, "conf": 0.9} for t in tiles], "separate_tile": None, "melds": [], "block": False, "ms": {"total": ms}}
 
 
 def test_query_matches_app_roles_query():
@@ -52,9 +52,23 @@ def test_score_row_has_no_tiles_and_marks_http_error():
 
 
 def test_time_alarm_uses_factor_two():
-    assert canary.time_alarm({"time_p90_s": 4.0}, {"time_p90_s": 2.0}) == []
-    assert canary.time_alarm({"time_p90_s": 4.01}, {"time_p90_s": 2.0})
-    assert canary.time_alarm({}, {"time_p90_s": 2.0}) == []
+    row = lambda ms, err=None: {"s": 99.0, "server_ms": ms, "err": err}  # noqa: E731 — 응답 시간 s 는 아무리 길어도 안 본다
+    base = {"time_p90_s": 2.0}
+    assert canary.time_alarm([row(4000)], base) == []
+    assert "서버 안 판독 시간 p90" in canary.time_alarm([row(4010)], base)[0]
+    assert canary.time_alarm([], base) == [] and canary.time_alarm([row(None, "HTTP 503")], base) == []  # 오류는 err 규칙이 잡는다
+
+
+def test_time_alarm_fails_when_server_time_missing():
+    rows = [{"s": 1.0, "server_ms": 900, "err": None}, {"s": 1.0, "server_ms": None, "err": None}]
+    assert "없는 응답 1/2" in canary.time_alarm(rows, {"time_p90_s": 2.0})[0]
+
+
+def test_run_ignores_slow_network(tmp_path, monkeypatch):
+    m = _evalset(tmp_path)
+    _fake_http(monkeypatch, [_answer(WIN14), _answer(WIN14)], secs=30.0)
+    report, code = canary.run(tmp_path, "http://x", "k", _baseline(tmp_path, m, ok=2, p90=2.0))
+    assert code == 0 and report["verdict"]["reasons"] == [] and report["summary"]["time_p90_s"] == 30.0
 
 
 def _fake_http(monkeypatch, answers, secs=1.0):
@@ -75,10 +89,10 @@ def test_run_passes_with_gate_rules(tmp_path, monkeypatch):
 def test_run_fails_on_unsafe_and_slow(tmp_path, monkeypatch):
     m = _evalset(tmp_path)
     wrong = WIN14[:-2] + ["9s", "9s"]  # 화료형이지만 틀림 → unsafe · 틀린 자동 반영
-    _fake_http(monkeypatch, [_answer(WIN14), _answer(wrong)], secs=5.0)
+    _fake_http(monkeypatch, [_answer(WIN14, ms=5000), _answer(wrong, ms=5000)])
     report, code = canary.run(tmp_path, "http://x", "k", _baseline(tmp_path, m, ok=2, p90=2.0))
     why = " ".join(report["verdict"]["reasons"])
-    assert code == 1 and "맞음 ok 1 < 기준 2" in why and "unsafe 1 > 기준 0" in why and "응답 시간 p90" in why
+    assert code == 1 and "맞음 ok 1 < 기준 2" in why and "unsafe 1 > 기준 0" in why and "서버 안 판독 시간 p90" in why
 
 
 def test_run_fails_when_server_down(tmp_path, monkeypatch):
